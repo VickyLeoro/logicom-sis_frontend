@@ -1,51 +1,80 @@
+// frontend/src/VentasPage.js
 import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
 import 'bootstrap/dist/css/bootstrap.min.css';
 
-// URL del backend para obtener productos con stock
+// URLs de los Endpoints
 const API_INVENTARIO = 'http://localhost:5000/api/inventario/stock-ubicacion';
+const API_CLIENTES = 'http://localhost:5000/api/clientes';
+const API_VENTAS = 'http://localhost:5000/api/ventas/facturar';
 
-const VentasPage = () => {
-    // --- ESTADO GENERAL ---
+const VentasPage = (props) => {
+    // Desestructuramos navigateTo y auth
+    const { navigateTo, auth } = props;
+
+    // --- ESTADO GENERAL Y DE DATOS ---
     const [productosDisponibles, setProductosDisponibles] = useState([]);
     const [detallesVenta, setDetallesVenta] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
 
+    // --- ESTADOS PARA CLIENTE (SOLUCIÓN FK) ---
+    const [clientes, setClientes] = useState([]);
+    const [clienteSeleccionadoId, setClienteSeleccionadoId] = useState('');
+    const [clienteActual, setClienteActual] = useState(null);
+    
     // --- ESTADO PARA AGREGAR PRODUCTO ---
     const [productoSeleccionadoId, setProductoSeleccionadoId] = useState('');
     const [cantidad, setCantidad] = useState(1);
+    const [loadingTransaccion, setLoadingTransaccion] = useState(false);
 
-    // --- 1. CARGA DE DATOS (REUTILIZACIÓN DE LA API) ---
+    // --- 1. CARGA DE DATOS INICIALES (PRODUCTOS Y CLIENTES) ---
     useEffect(() => {
-        const fetchProductos = async () => {
+        const fetchDatosIniciales = async () => {
             try {
-                const response = await axios.get(API_INVENTARIO);
-                // Filtramos y mapeamos solo los datos necesarios para la lista desplegable
-                const data = response.data.map(p => ({
-                    ...p,
-                    IdProducto: p.INVENTARIO ? p.INVENTARIO.IdProducto : null, 
-                    StockActual: p.INVENTARIO ? p.INVENTARIO.StockActual : 0,
-                    // Usamos CodigoProducto como clave si IdProducto no está disponible directamente
-                    idKey: p.CodigoProducto 
-                })).filter(p => p.StockActual > 0); // Solo productos con stock
+                // Petición de Productos
+                const resProductos = await axios.get(API_INVENTARIO);
+                const dataProductos = resProductos.data
+                    .map(p => ({
+                        ...p,
+                        IdProducto: p.IdProducto, 
+                        StockActual: p.INVENTARIO ? p.INVENTARIO.StockActual : 0,
+                        idKey: p.CodigoProducto 
+                    })).filter(p => p.StockActual > 0); 
+                setProductosDisponibles(dataProductos);
 
-                setProductosDisponibles(data);
+                // Petición de Clientes
+                const resClientes = await axios.get(API_CLIENTES);
+                setClientes(resClientes.data);
+                
+                // Si hay clientes, seleccionar el primero por defecto (PARA PRUEBA)
+                if (resClientes.data.length > 0) {
+                    setClienteSeleccionadoId(resClientes.data[0].IdCliente);
+                    setClienteActual(resClientes.data[0]);
+                }
+
                 setLoading(false);
             } catch (err) {
-                console.error("Error al obtener productos:", err);
-                setError('Error al conectar con la API de inventario.');
+                console.error("Error al obtener datos iniciales:", err);
+                setError('Error al cargar datos iniciales. Verifique que el Backend esté corriendo y que las tablas CLIENTE e INVENTARIO tengan datos.');
                 setLoading(false);
             }
         };
 
-        fetchProductos();
+        fetchDatosIniciales();
     }, []);
 
-    // --- 2. LÓGICA DE CÁLCULO DE TOTALES ---
+    // --- MANEJO DE SELECCIÓN DE CLIENTE ---
+    const handleClienteChange = (e) => {
+        const id = parseInt(e.target.value);
+        const cliente = clientes.find(c => c.IdCliente === id);
+        setClienteSeleccionadoId(id);
+        setClienteActual(cliente);
+    };
+
+    // --- LÓGICA DE CÁLCULO DE TOTALES ---
     const { subtotal, totalIVA, totalFinal } = useMemo(() => {
         const totalSubtotal = detallesVenta.reduce((acc, item) => acc + item.subtotal, 0);
-        // Suponemos IVA del 12% para simplificar
         const totalIva = totalSubtotal * 0.12; 
         const totalFinalCalculado = totalSubtotal + totalIva;
         
@@ -57,7 +86,7 @@ const VentasPage = () => {
     }, [detallesVenta]);
 
 
-    // --- 3. LÓGICA DE AÑADIR PRODUCTO AL DETALLE ---
+    // --- LÓGICA DE AÑADIR PRODUCTO AL DETALLE ---
     const agregarProducto = (e) => {
         e.preventDefault();
         
@@ -78,40 +107,76 @@ const VentasPage = () => {
             subtotal: cantidadNumerica * precioUnitario,
         };
 
-        // Evitar duplicados (simplicidad: si ya existe, no se añade)
         if (detallesVenta.some(item => item.idKey === nuevoDetalle.idKey)) {
              alert("Este producto ya fue añadido a la factura.");
              return;
         }
 
         setDetallesVenta([...detallesVenta, nuevoDetalle]);
-        // Limpiar formulario de selección
         setProductoSeleccionadoId('');
         setCantidad(1);
     };
 
-    // --- 4. ACCIÓN FINAL ---
-    const generarFactura = () => {
-        if (detallesVenta.length === 0) {
-            alert("Debe añadir al menos un producto.");
+
+    // --- FUNCIÓN TRANSACCIONAL (CU 5) ---
+    const generarFactura = async () => {
+        if (!clienteSeleccionadoId) {
+            alert("Error: Debe seleccionar un cliente antes de facturar.");
             return;
         }
-        // Aquí iría el POST al backend: /api/ventas/facturar (CU 5)
-        // La solicitud enviaría: {clienteId: '...', detalles: detallesVenta}
-        
-        console.log("Datos a enviar para facturación:", {
-            clienteId: '123', // ID del cliente simulado
-            detallesVenta: detallesVenta,
-            total: totalFinal
-        });
+        if (detallesVenta.length === 0) {
+            alert("Error: Debe añadir al menos un producto.");
+            return;
+        }
 
-        alert(`Factura generada con éxito! Total: $${totalFinal.toFixed(2)}`);
-        // Opcional: Limpiar estados después de la facturación exitosa
-        setDetallesVenta([]);
+        setLoadingTransaccion(true); 
+
+        // Datos de Trazabilidad
+        const ID_USUARIO = auth?.user?.IdUsuario || 1; 
+        const ID_VENDEDOR = ID_USUARIO; 
+
+        // Mapear los detalles para el SP
+        const detallesParaSP = detallesVenta.map(d => {
+            const productoDetalle = productosDisponibles.find(p => p.idKey === d.idKey);
+            return {
+                IdProducto: productoDetalle.IdProducto, 
+                Cantidad: d.cantidad,
+                Precio: d.precioUnitario, 
+                CodigoProducto: d.idKey,
+                idKey: d.idKey 
+            };
+        });
+        
+        const dataVenta = {
+            IdCliente: clienteSeleccionadoId, // Cliente seleccionado dinámicamente
+            IdVendedor: ID_VENDEDOR, 
+            IdUsuario: ID_USUARIO,
+            NumeroFactura: 'F-' + Date.now(), 
+            Subtotal: subtotal.toFixed(2),
+            ValorIVA: totalIVA.toFixed(2),
+            Total: totalFinal.toFixed(2),
+            Detalles: detallesParaSP 
+        };
+        
+        try {
+            console.log("JSON enviado:", JSON.stringify(dataVenta, null, 2));
+            const response = await axios.post(API_VENTAS, dataVenta);
+            
+            alert(`✅ Venta Exitosa! Factura ${response.data.IdFactura} generada. Stock actualizado.`);
+            setDetallesVenta([]); 
+            // Opcional: Recargar productos para ver el stock actualizado inmediatamente
+            // fetchDatosIniciales();
+        } catch (error) {
+            const msgError = error.response?.data?.msg || 'Error de conexión o problema en la transacción (ROLLBACK).';
+            alert(`❌ Error al facturar: ${msgError}`);
+        } finally {
+            setLoadingTransaccion(false); 
+        }
     };
 
+
     // --- LÓGICA DE RENDERIZADO ---
-    if (loading) return <div className="container mt-5 text-center"><p>Cargando lista de productos...</p></div>;
+    if (loading) return <div className="container mt-5 text-center"><p>Cargando lista de productos y clientes...</p></div>;
     if (error) return <div className="container mt-5"><div className="alert alert-danger">{error}</div></div>;
 
 
@@ -122,10 +187,40 @@ const VentasPage = () => {
                 <div className="card-header bg-secondary text-white">
                     Información del Cliente y Venta
                 </div>
-                <div className="card-body">
-                    {/* Placeholder simple para el cliente */}
-                    <p><strong>Cliente:</strong> [Nombre Cliente Autocompletado]</p>
-                    <p><strong>Vendedor:</strong> Administrador Sistema (ID 1)</p>
+                <div className="card-body row">
+                    <div className="col-md-6">
+                        <label className="form-label">Seleccionar Cliente</label>
+                        <div className="input-group">
+                            <select 
+                                className="form-select" 
+                                value={clienteSeleccionadoId} 
+                                onChange={handleClienteChange}
+                                required
+                            >
+                                <option value="">-- Seleccione Cliente --</option>
+                                {clientes.map(c => (
+                                    <option key={c.IdCliente} value={c.IdCliente}>
+                                        {c.NombreRazonSocial} (RUC: {c.CedulaRUC})
+                                    </option>
+                                ))}
+                            </select>
+                            <button 
+                                className="btn btn-outline-secondary" 
+                                type="button" 
+                                title="Crear Nuevo Cliente"
+                                onClick={() => navigateTo('nuevoCliente')} // NAVEGACIÓN A NUEVA PÁGINA
+                            >
+                                🔍
+                            </button>
+                        </div>
+                        {clientes.length === 0 && (
+                            <p className="text-danger mt-2">¡Advertencia! No hay clientes cargados.</p>
+                        )}
+                    </div>
+                    <div className="col-md-6 pt-4">
+                        <p><strong>RUC/Cédula:</strong> {clienteActual?.CedulaRUC || 'N/A'}</p>
+                        <p><strong>Vendedor:</strong> {auth?.user?.Nombres || 'N/A'} (ID: {auth?.user?.IdUsuario || '1'})</p>
+                    </div>
                 </div>
             </div>
 
@@ -137,7 +232,6 @@ const VentasPage = () => {
                         <div className="row g-3">
                             <div className="col-md-6">
                                 <label className="form-label">Producto</label>
-                                {/* LISTA DESPLEGABLE */}
                                 <select 
                                     className="form-select" 
                                     value={productoSeleccionadoId} 
@@ -226,9 +320,9 @@ const VentasPage = () => {
                     <button 
                         className="btn btn-primary btn-lg w-100 mt-3" 
                         onClick={generarFactura}
-                        disabled={detallesVenta.length === 0}
+                        disabled={detallesVenta.length === 0 || loadingTransaccion || !clienteSeleccionadoId}
                     >
-                        Procesar y Generar Factura (CU 5)
+                     {loadingTransaccion ? 'Procesando Transacción...' : 'Procesar y Generar Factura (CU 5)'}
                     </button>
                 </div>
             </div>
